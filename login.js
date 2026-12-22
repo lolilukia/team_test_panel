@@ -59,35 +59,34 @@ function reveal(visible) {
 eye.addEventListener('click', () => reveal(password.type === 'password'));
 form.addEventListener('input', () => { message.textContent = ''; });
 
-async function unlock(bytes, username, passphrase) {
-  const encoded = new TextEncoder().encode(JSON.stringify([username, passphrase]));
-  const material = await crypto.subtle.importKey('raw', encoded, 'PBKDF2', false, ['deriveKey']);
+const decode64 = s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function openBox(bytes,key){
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},key,bytes.slice(12));
+}
+async function unlock(init,username,passphrase){
+  const encoded=new TextEncoder().encode(JSON.stringify([username,passphrase]));
+  const material=await crypto.subtle.importKey('raw',encoded,'PBKDF2',false,['deriveKey']);
   encoded.fill(0);
-  const key = await crypto.subtle.deriveKey({
-    name:'PBKDF2', hash:'SHA-256', iterations:600000, salt:bytes.slice(0,16)
-  }, material, {name:'AES-GCM',length:256}, false, ['decrypt']);
-  const clear = await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(16,28)},key,bytes.slice(28));
+  const key=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',iterations:600000,
+    salt:decode64(init.salt)},material,{name:'AES-GCM',length:256},false,['decrypt']);
+  const clear=await Promise.any(init.boxes.map(b=>openBox(decode64(b),key)));
   return JSON.parse(new TextDecoder().decode(clear));
 }
-
-const gateway = 'http://127.0.0.1:18766';
+const gateway='https://sat-farms-miniature-object.trycloudflare.com';
 const login = document.querySelector('#login');
 let session;
 async function call(path, options = {}) {
   return fetch(gateway+path,{cache:'no-store',redirect:'error',credentials:'omit',
     signal:AbortSignal.timeout(180000), ...options});
 }
-async function authenticate(key) {
+async function authenticate({id,key},challenge) {
   const signingKey = await crypto.subtle.importKey('pkcs8',Uint8Array.from(atob(key), c=>c.charCodeAt(0)),
     {name:'ECDSA',namedCurve:'P-256'},false,['sign']);
-  const init = await call('/challenge',{signal:AbortSignal.timeout(30000)});
-  if(!init.ok) throw new Error();
-  const {challenge} = await init.json();
   const proof = await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},signingKey,
-    new TextEncoder().encode('team_test_panel/v1/'+challenge));
+    new TextEncoder().encode('panel/v2/sat-farms-miniature-object.trycloudflare.com/'+challenge));
   const signature = btoa(String.fromCharCode(...new Uint8Array(proof)));
   const response = await call('/session',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({challenge,signature}),signal:AbortSignal.timeout(15000)});
+    body:JSON.stringify({id,challenge,signature}),signal:AbortSignal.timeout(15000)});
   if(!response.ok) throw new Error();
   return response.json();
 }
@@ -122,13 +121,13 @@ window.addEventListener('message',async event=>{
     const bytes=await res.arrayBuffer();
     port.postMessage({body:bytes,status:res.status,type:res.headers.get('Content-Type')},[bytes]);
   } catch {
-    port.postMessage({error:'无法连接看板，请检查 SSH 转发。'});
+    port.postMessage({error:'无法连接看板，请刷新网页，或联系管理员检查临时隧道。'});
   } finally {
     port.close();
   }
 });
 
-function showDashboard(html,{token,ttl}) {
+function showDashboard(html,{token,ttl,name,role}) {
   const workspace=document.createElement('div');
   workspace.id='workspace';
   const bar=document.createElement('header');
@@ -136,7 +135,7 @@ function showDashboard(html,{token,ttl}) {
   close.type='button';
   close.textContent='退出登录';
   close.onclick=()=>logout();
-  bar.append('KLENS　/　团队评测看板',close);
+  bar.append('KLENS　/　'+name+'　·　'+(role==='admin'?'管理员':'成员'),close);
   const frame=document.createElement('iframe');
   frame.title='评测看板';
   frame.setAttribute('sandbox','allow-scripts allow-modals allow-popups allow-popups-to-escape-sandbox');
@@ -156,15 +155,27 @@ form.addEventListener('submit',async e=>{
   reveal(false);
   let failure='无法加载看板，请刷新页面后重试。';
   try {
-    const res=await fetch('./panel.bin',{cache:'no-store',credentials:'omit'});
-    if(!res.ok) throw new Error();
-    const bytes=await res.arrayBuffer();
-    failure='用户名或密码错误，请重新输入。';
-    const data=await unlock(bytes,user.value.trim(),password.value);
+    failure='临时服务无法连接。请刷新页面重试，或联系管理员。';
+    const init=await call('/challenge',{signal:AbortSignal.timeout(20000)});
+    if(init.status===429)failure='登录过于频繁，请稍后重试。';
+    if(!init.ok)throw new Error();
+    const setup=await init.json();
+    failure='用户名或密码错误，或账号已停用。';
+    const credential=await unlock(setup,user.value.trim(),password.value);
     password.value='';
-    failure='无法连接实时看板。请先运行 SSH 启动脚本，并允许浏览器访问本地网络。';
-    const auth=await authenticate(data.key);
-    showDashboard(data.html,auth);
+    failure='会话验证失败，请重新登录。';
+    const auth=await authenticate(credential,setup.challenge);
+    failure='无法加载看板，请刷新页面重试。';
+    try {
+      const res=await fetch('./panel.bin',{cache:'no-store',credentials:'omit'});
+      if(!res.ok)throw new Error();
+      const key=await crypto.subtle.importKey('raw',decode64(auth.contentKey),'AES-GCM',false,['decrypt']);
+      const html=new TextDecoder().decode(await openBox(new Uint8Array(await res.arrayBuffer()),key));
+      showDashboard(html,auth);
+    } catch(err) {
+      await call('/logout',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+auth.token},body:'{}'}).catch(()=>{});
+      throw err;
+    }
   } catch {
     message.textContent=failure;
     password.value='';
