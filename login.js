@@ -72,7 +72,7 @@ async function unlock(init,username,passphrase){
   const clear=await Promise.any(init.boxes.map(b=>openBox(decode64(b),key)));
   return JSON.parse(new TextDecoder().decode(clear));
 }
-const gateway='https://sat-farms-miniature-object.trycloudflare.com';
+const gateway='https://enhancements-compaq-organized-differences.trycloudflare.com';
 const login = document.querySelector('#login');
 let session;
 async function call(path, options = {}) {
@@ -83,7 +83,7 @@ async function authenticate({id,key},challenge) {
   const signingKey = await crypto.subtle.importKey('pkcs8',Uint8Array.from(atob(key), c=>c.charCodeAt(0)),
     {name:'ECDSA',namedCurve:'P-256'},false,['sign']);
   const proof = await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},signingKey,
-    new TextEncoder().encode('panel/v2/sat-farms-miniature-object.trycloudflare.com/'+challenge));
+    new TextEncoder().encode('panel/v2/enhancements-compaq-organized-differences.trycloudflare.com/'+challenge));
   const signature = btoa(String.fromCharCode(...new Uint8Array(proof)));
   const response = await call('/session',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({id,challenge,signature}),signal:AbortSignal.timeout(15000)});
